@@ -281,6 +281,17 @@ dialog .acts{display:flex;gap:8px;justify-content:flex-end;margin-top:16px}
     <div class="tw"><table class="lista" id="tIng"></table></div>
     <p class="note">Ordenado por fecha de renovación (los más urgentes primero). “Renovar” registra un nuevo ciclo; “Eliminar cliente” lo borra de todas las pestañas, con su asistencia y pagos.</p>
   </div>
+
+  <div class="card" id="cardMes">
+    <h2>Ingresos por mes <span class="st" id="mesTot"></span></h2>
+    <div class="bar" style="margin-bottom:10px">
+      <label class="f" style="display:flex;gap:8px;align-items:center;font-size:13px">Año <select id="ingYear"></select></label>
+      <span class="sp"></span>
+      <button class="alt" id="xMesIng">⬇ Excel de ingresos</button>
+    </div>
+    <div class="tw"><table class="lista" id="tMes"></table></div>
+    <p class="note">Suma los pagos registrados, según la fecha de cada pago. Toca un mes para ver el detalle de quién pagó y cuánto.</p>
+  </div>
 </section>
 
 <!-- ================= AJUSTES Y NUBE ================= -->
@@ -616,8 +627,7 @@ function weekPlan(u,d){const w=iso(monday(d)),st=u.periods[0].from;return planAt
 function attended(u,d){const a=(db.att[mk(d.getFullYear(),d.getMonth())]||{})[u.id];return !!a&&a.includes(d.getDate())}
 function inPeriods(u,d){const s=iso(d);return u.periods.some(p=>p.from<=s&&(!p.to||s<=p.to))}
 function overlaps(u,y,m){const a=mk(y,m)+'-01',b=mk(y,m)+'-'+p2(dim(y,m));return u.periods.some(p=>p.from<=b&&(!p.to||p.to>=a))}
-// Cupo por plan: días por semana × 4 por cada mes del plan (3 días/sem = 12 por mensualidad,
-// 72 por semestre). Se cuenta desde el inicio de cada plan/renovación y vuelve a cero al renovar.
+// Cupo por plan: días por semana × días del ciclo ÷ 7 (2 días/sem en un ciclo de 31 días = 9). Se cuenta desde el inicio de cada plan/renovación y vuelve a cero al renovar.
 const todayS=()=>iso(TODAY());
 function cycleRange(u,s){
   let e=null,next=null;
@@ -631,7 +641,9 @@ function attendedDates(u){
 }
 function cycleAllow(u,r){
   const t=todayS();let ref=r.to&&r.to<t?r.to:t;if(ref<r.from)ref=r.from;
-  return planAtS(u,ref)*4*(r.e.dur||1);
+  // cupo según los días reales del ciclo: días por semana × (días del ciclo ÷ 7), redondeado hacia arriba
+  const dias=Math.round((pd(addMonthsS(r.from,r.e.dur||1))-pd(r.from))/86400000);
+  return Math.ceil(planAtS(u,ref)*dias/7-1e-9);
 }
 const inCycle=(r,d)=>d>=r.from&&(!r.to||d<=r.to);
 // uso del ciclo que contiene la fecha s (sin contar ese día si ya está marcado)
@@ -942,19 +954,36 @@ document.querySelector('.tabs').addEventListener('click',e=>{const b=e.target.cl
 $('syncPill').onclick=()=>showTab('aj');
 
 /* ---------- asistencia ---------- */
+const SA={key:null,order:null,k:null,day:0,d:1};
+function sortAsist(k,day){
+  const {y,m}=view,key=mk(y,m),att=db.att[key]||{};
+  if(SA.key!==key||SA.k!==k||(k==='day'&&SA.day!==day)){SA.d=(k==='name'||k==='day')?1:-1;SA.k=k;SA.day=day||0}
+  else if(SA.d===(k==='name'||k==='day'?1:-1))SA.d=-SA.d;
+  else{SA.k=null;SA.order=null;SA.key=null;render();return}
+  SA.key=key;
+  const get={name:u=>norm(u.name),day:u=>(att[u.id]||[]).includes(day)?1:0,cnt:u=>(att[u.id]||[]).length,
+    pct:u=>{const p=pctOf((att[u.id]||[]).length,expectedFor(u,y,m));return p==null?-1:p}}[k];
+  // "día": d=1 -> asistieron primero; d=-1 -> faltaron primero. Los demás: d=1 ascendente.
+  const dir=k==='day'?-SA.d:SA.d;
+  SA.order=visible(key,true).slice().sort((a,b)=>{const x=get(a),y2=get(b);const c=typeof x==='string'?x.localeCompare(y2,'es'):x-y2;return c*dir}).map(u=>u.id);
+  render();
+}
 function render(){
   const {y,m}=view,key=mk(y,m),n=dim(y,m),att=db.att[key]||{};
+  if(SA.key&&SA.key!==key){SA.key=null;SA.order=null;SA.k=null}
   const t=TODAY(),isCur=t.getFullYear()===y&&t.getMonth()===m;
   const mS=new Date(y,m,1),mE=new Date(y,m,n),ref=mE<t?mE:(mS>t?mS:t);
-  const list=visible(key,true);
+  let list=visible(key,true);
+  if(SA.order&&SA.key===key){const ix=id=>{const p=SA.order.indexOf(id);return p<0?1e9:p};list=list.slice().sort((a,b)=>ix(a.id)-ix(b.id))}
+  const arrow=(k,day)=>SA.key===key&&SA.k===k&&(k!=='day'||SA.day===day)?(k==='day'?(SA.d===1?' ↓':' ↑'):(SA.d===1?' ▲':' ▼')):'';
   const keepL=$('wrap').scrollLeft,keepT=$('wrap').scrollTop;
   const offc=w=>db.cfg.open.includes(w)?'':'off ';
-  let h='<thead><tr><th class="name">Nombre</th>';
+  let h=`<thead><tr><th class="name srt" data-sk="name" title="Ordenar por nombre">Nombre${arrow('name')}</th>`;
   for(let d=1;d<=n;d++){
     const w=new Date(y,m,d).getDay();
-    h+=`<th class="${offc(w)}${isCur&&t.getDate()===d?'today':''}"><small>${D1[w]}</small>${d}</th>`;
+    h+=`<th class="srt ${offc(w)}${isCur&&t.getDate()===d?'today':''}" data-sd="${d}" title="Ordenar por quién asistió el día ${d} (toca de nuevo para invertir; otra vez para quitar)"><small>${D1[w]}</small>${d}${arrow('day',d)}</th>`;
   }
-  h+='<th class="tot">Asist.</th><th class="tot">Esp.</th><th class="tot">%</th><th class="tot" title="Días sobre el cupo del plan mensual">⚠</th></tr></thead><tbody>';
+  h+=`<th class="tot srt" data-sk="cnt" title="Ordenar por asistencias">Asist.${arrow('cnt')}</th><th class="tot">Esp.</th><th class="tot srt" data-sk="pct" title="Ordenar por %">%${arrow('pct')}</th>`+'<th class="tot" title="Días sobre el cupo del plan mensual">⚠</th></tr></thead><tbody>';
   const col=new Array(n+1).fill(0);let sum=0,k=0;const warns=[];
   list.forEach(u=>{
     const a=att[u.id]||[],ov=overDays(u,y,m),exp=expectedFor(u,y,m),plan=planAt(u,ref);
@@ -1056,6 +1085,41 @@ document.addEventListener('visibilitychange',()=>{if(document.visibilityState===
 
 /* ---------- pestaña Ingresos ---------- */
 let qg='';
+/* ---------- ingresos por mes ---------- */
+let ingY=null;const ingOpen=new Set();
+function pagosAll(){const a=[];db.users.forEach(u=>u.pagos.forEach(p=>a.push({f:p.fecha,n:u.name,m:p.monto,t:p.nota||''})));return a}
+function renderMes(){
+  const all=pagosAll(),cy=String(TODAY().getFullYear());
+  const years=[...new Set(all.map(p=>p.f.slice(0,4)).concat([cy]))].sort();
+  if(!ingY||!years.includes(ingY))ingY=cy;
+  $('ingYear').innerHTML=years.map(y=>`<option${y===ingY?' selected':''}>${y}</option>`).join('');
+  let h='<thead><tr><th>Mes</th><th class="c">N° de pagos</th><th class="r">Total</th></tr></thead><tbody>',tot=0,cnt=0;
+  for(let m=0;m<12;m++){
+    const pre=ingY+'-'+p2(m+1),ps=all.filter(p=>p.f.startsWith(pre)).sort((a,b)=>a.f<b.f?-1:a.f>b.f?1:a.n.localeCompare(b.n,'es'));
+    const sum=ps.reduce((x,p)=>x+p.m,0);tot+=sum;cnt+=ps.length;
+    const open=ingOpen.has(pre)&&ps.length;
+    h+=`<tr data-mo="${pre}" style="${ps.length?'cursor:pointer':'opacity:.55'}"><td class="l1">${open?'▾':ps.length?'▸':'&nbsp;&nbsp;'} ${MESES[m]}</td><td class="c">${ps.length||'—'}</td><td class="r">${ps.length?money(sum):'—'}</td></tr>`;
+    if(open)ps.forEach(p=>{h+=`<tr class="det"><td style="padding-left:30px"><span class="note">${fmt(p.f)} · ${esc(p.n)}</span></td><td class="note">${esc(p.t)}</td><td class="r note">${money(p.m)}</td></tr>`});
+  }
+  h+=`</tbody><tfoot><tr><td class="l1">Total ${ingY}</td><td class="c">${cnt}</td><td class="r">${money(tot)}</td></tr></tfoot>`;
+  $('tMes').innerHTML=h;$('mesTot').textContent=money(tot)+' en '+ingY;
+}
+$('ingYear').addEventListener('change',e=>{ingY=e.target.value;renderMes()});
+$('tMes').addEventListener('click',e=>{const tr=e.target.closest('tr[data-mo]');if(!tr)return;const k=tr.dataset.mo;ingOpen.has(k)?ingOpen.delete(k):ingOpen.add(k);renderMes()});
+function mesSheets(){
+  const hdr=r=>r.map(v=>({v,s:1})),all=pagosAll(),rows=[hdr(['Mes','N° de pagos','Total'])];let tot=0,cnt=0;
+  for(let m=0;m<12;m++){const ps=all.filter(p=>p.f.startsWith(ingY+'-'+p2(m+1))),sum=ps.reduce((x,p)=>x+p.m,0);tot+=sum;cnt+=ps.length;rows.push([MESES[m]+' '+ingY,ps.length,{v:sum,s:8}])}
+  rows.push([{v:'Total '+ingY,s:1},{v:cnt,s:1},{v:tot,s:8}]);
+  const b=pagosRows(false);
+  return [{name:'Ingresos por mes',rows,freezeRows:1,freezeCols:0,cols:[[1,1,20],[2,2,14],[3,3,16]]},
+    {name:'Pagos',rows:[hdr(b[0]),...b.slice(1).map(r=>r.map((v,j)=>j===2?{v,s:8}:v))],freezeRows:1,freezeCols:0,cols:[[1,1,14],[2,2,30],[3,3,14],[4,4,36]]}];
+}
+$('xMesIng').onclick=()=>descargar(buildXlsx(mesSheets()),`Ingresos_BlueFit_${ingY}.xlsx`);
+function usoHtml(u){
+  const r=cycleRange(u,todayS());if(!r)return '';
+  const n=attendedDates(u).filter(d=>inCycle(r,d)).length,al=cycleAllow(u,r);
+  return ` <span class="note">${n}/${al} sesiones</span>`+(n>=al?' <span class="tag act">Cupo completo</span>':'');
+}
 function renderIng(){
   let list=db.users.filter(u=>estado(u)!=='baja').map(u=>({u,v:vigencia(u)}))
     .filter(x=>(!qg||norm(x.u.name).includes(norm(qg))||(/\d{3}/.test(qg)&&rutClean(x.u.rut).includes(rutClean(qg))))&&passF(x.u,FS.g,x.v));
@@ -1064,12 +1128,13 @@ function renderIng(){
   let h='<thead><tr>'+thS('g','Nombre completo','name','l1')+thS('g','RUT','rut')+thS('g','Fecha de inscripción','ing')+thS('g','Fecha de renovación','ren')+'<th></th></tr></thead><tbody>';
   list.forEach(({u,v})=>{
     h+=`<tr><td class="l1">${esc(u.name)}</td><td>${esc(u.rut||'—')}</td><td>${fmt(u.periods[0].from)}</td>`
-      +`<td>${fmt(v.renueva)} <span class="tag ${tagCls(v)}">${esc(tagTxt(v))}</span></td>`
+      +`<td>${fmt(v.renueva)} <span class="tag ${tagCls(v)}">${esc(tagTxt(v))}</span>${usoHtml(u)}</td>`
       +`<td><button class="sbtn pri" data-g="renew" data-u="${u.id}">↻ Renovar</button><button class="sbtn dng" data-g="del" data-u="${u.id}">🗑 Eliminar cliente</button></td></tr>`;
   });
   h+='</tbody>';
   if(!list.length)h+=`<tfoot><tr><td colspan="5" class="empty">${db.users.length?'Sin resultados.':'Aún no hay clientes. Inscríbelos en la pestaña “Inscripción”.'}</td></tr></tfoot>`;
   $('tIng').innerHTML=h;
+  renderMes();
 }
 $('buscarG').addEventListener('input',e=>{qg=e.target.value;renderIng()});
 $('tIng').addEventListener('click',e=>{
@@ -1084,6 +1149,9 @@ $('tabla').addEventListener('change',e=>{
   const u=db.users.find(x=>x.id===i.dataset.u);if(!u)return;
   const d=+i.dataset.d,key=mk(view.y,view.m),dt=new Date(view.y,view.m,d);
   if(i.checked){
+    const vg=vigencia(u,dt);
+    if(vg.estado==='vencida'&&!confirm(`⚠ El plan de ${u.name} está VENCIDO${iso(dt)===todayS()?'':' al '+fmt(iso(dt))} (${durTxt(vg.dur).toLowerCase()}, venció el ${fmt(vg.vence)}).\n\nRenuévalo desde la pestaña Ingresos.\n\n¿Registrar esta asistencia de todos modos?`)){i.checked=false;return}
+    if(vg.estado==='hoy')toast('Hoy vence su plan: debe renovar');
     const cu=cycleUse(u,iso(dt));
     if(cu&&cu.count+1>cu.allow&&!confirm(`⚠ ${u.name} tiene ${cu.allow} sesiones en su plan ${cu.dur===1?'mensual':'de '+cu.dur+' meses'} (desde el ${fmt(cu.from)}) y ya tiene ${cu.count} registradas.\n\n¿Registrar este día de todos modos? Quedará marcado como exceso.`)){i.checked=false;return}
   }
@@ -1094,6 +1162,8 @@ $('tabla').addEventListener('change',e=>{
   save();render();
 });
 $('tabla').addEventListener('click',e=>{
+  const th=e.target.closest('th.srt');
+  if(th){if(th.dataset.sd)sortAsist('day',+th.dataset.sd);else if(th.dataset.sk)sortAsist(th.dataset.sk);return}
   const b=e.target.closest('button[data-a]');if(!b)return;
   const u=db.users.find(x=>x.id===b.dataset.u);if(!u)return;
   if(b.dataset.a==='edit')editUser(u);
@@ -1222,7 +1292,7 @@ function renderInsc(){
     const dias=lp?daysSince(lp.fecha):null;
     const lpTxt=lp?`${fmt(lp.fecha)} · ${money(lp.monto)}${dias>=0?` <span class="note">(hace ${dias} d)</span>`:''}`:'<span class="note">Sin pagos</span>';
     const tel=(u.phone||'').trim(),dig=tel.replace(/[^\d+]/g,'');
-    const vcell=`${fmt(v.renueva)} <span class="tag ${tagCls(v)}">${esc(tagTxt(v))}</span>`;
+    const vcell=`${fmt(v.renueva)} <span class="tag ${tagCls(v)}">${esc(tagTxt(v))}</span>${usoHtml(u)}`;
     h+=`<tr><td class="l1">${esc(u.name)}</td><td>${esc(u.rut||'—')}</td><td class="c">${u.age==null?'—':u.age}</td><td><span class="bd" style="margin:0">${planAtS(u,iso(TODAY()))}×</span> <span class="note">${durTxt(v.dur)}</span></td>`
      +`<td>${tel?(dig?`<a href="tel:${esc(dig)}">${esc(tel)}</a>`:esc(tel)):'—'}</td><td>${esc(u.emergency||'—')}</td><td>${fmt(u.periods[0].from)}</td><td>${vcell}</td>`
      +`<td class="r">${money(tot)}</td><td>${lpTxt}</td><td><span class="tag ${e}">${esc(estadoTxt(u))}</span></td>`
