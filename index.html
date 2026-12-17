@@ -272,6 +272,11 @@ dialog .acts{display:flex;gap:8px;justify-content:flex-end;margin-top:16px}
 
 <!-- ================= INGRESOS ================= -->
 <section id="tab-ing" hidden>
+  <div class="card" id="cardWa" hidden>
+    <h2>Avisar por WhatsApp <span class="st" id="waCount"></span></h2>
+    <div class="tw"><table class="lista" id="tWa"></table></div>
+    <p class="note">Al tocar “💬 Avisar” se abre WhatsApp con el mensaje ya escrito; tú solo presionas enviar. Los mensajes se editan en Ajustes. Lo marcado como enviado se recuerda solo en este equipo y solo por hoy.</p>
+  </div>
   <div class="card">
     <h2>Ingresos <span class="st" id="ingCount"></span></h2>
     <div class="bar" style="margin-bottom:10px">
@@ -296,6 +301,16 @@ dialog .acts{display:flex;gap:8px;justify-content:flex-end;margin-top:16px}
 
 <!-- ================= AJUSTES Y NUBE ================= -->
 <section id="tab-aj" hidden>
+
+  <div class="card">
+    <h2>Mensajes de WhatsApp</h2>
+    <label for="waPre">Aviso de renovación (por vencer o que vence hoy)</label>
+    <textarea id="waPre" rows="3" style="width:100%"></textarea>
+    <label for="waVenc" style="margin-top:8px">Plan vencido</label>
+    <textarea id="waVenc" rows="3" style="width:100%"></textarea>
+    <div class="row"><button id="waReset">Restaurar mensajes originales</button></div>
+    <p class="note">Puedes usar: <b>{nombre}</b> (primer nombre), <b>{fecha}</b> (fecha de renovación), <b>{vence}</b> (último día cubierto), <b>{plan}</b> (mensual, semestral o anual) y <b>{monto}</b> (monto de su último pago). Los teléfonos chilenos se reconocen escritos como 9 1234 5678, +56 9 1234 5678, etc. Vista previa: <i id="waPrev"></i></p>
+  </div>
 
   <div class="card">
     <h2>Avisos de renovación</h2>
@@ -1029,7 +1044,7 @@ function renderCfg(){
   let hasPrev=false;try{hasPrev=!!localStorage.getItem(KEY+'_prev')}catch(e){}
   $('bkPrev').hidden=!hasPrev;
 }
-function renderAll(){render();renderCfg();renderInsc();renderIng();paintAvisos();paintSync()}
+function renderAll(){render();renderCfg();renderInsc();renderIng();paintAvisos();paintSync();fillWa()}
 
 /* ---------- avisos de renovación ---------- */
 const NK='bluefit_notif_v1';
@@ -1085,6 +1100,56 @@ document.addEventListener('visibilitychange',()=>{if(document.visibilityState===
 
 /* ---------- pestaña Ingresos ---------- */
 let qg='';
+/* ---------- WhatsApp (enlaces wa.me: se abre el chat con el mensaje listo) ---------- */
+const WA_PRE='Hola {nombre} 👋, te escribimos de BlueFit Yumbel. Tu plan {plan} se renueva el {fecha}. ¿Quieres que lo dejemos listo para que sigas entrenando? ¡Gracias! 💙';
+const WA_VENC='Hola {nombre} 👋, te escribimos de BlueFit Yumbel. Tu plan {plan} venció el {vence}. ¿Te gustaría renovarlo para volver a entrenar? ¡Te esperamos! 💙';
+const WK='bluefit_wa_v1';
+function waPhone(raw){
+  let d=String(raw||'').replace(/\D/g,'');
+  if(!d)return null;
+  d=d.replace(/^00/,'');
+  if(d.startsWith('56')&&d.length===11)return d;
+  d=d.replace(/^0+/,'');
+  if(d.length===9&&d[0]==='9')return '56'+d;
+  if(d.length===8)return '569'+d;
+  if(d.length>=10&&d.length<=15)return d;
+  return null;
+}
+function waText(u,v){
+  const tpl=v.estado==='vencida'?(db.cfg.waVenc||WA_VENC):(db.cfg.waPre||WA_PRE),lp=lastPay(u);
+  return tpl.replace(/\{nombre\}/gi,u.name.trim().split(/\s+/)[0]).replace(/\{fecha\}/gi,fmt(v.renueva)).replace(/\{vence\}/gi,fmt(v.vence))
+    .replace(/\{plan\}/gi,durTxt(v.dur).toLowerCase()).replace(/\{monto\}/gi,lp?money(lp.monto):'');
+}
+const waUrl=(u,v)=>{const n=waPhone(u.phone);return n?'https://wa.me/'+n+'?text='+encodeURIComponent(waText(u,v)):null};
+function waSent(){let o={};try{o=JSON.parse(localStorage.getItem(WK))||{}}catch(e){}return o.day===todayS()?o:{day:todayS(),ids:{}}}
+function waMark(k){const o=waSent();o.ids[k]=1;try{localStorage.setItem(WK,JSON.stringify(o))}catch(e){}}
+function waBtn(u,v){
+  const url=waUrl(u,v),k=u.id+':'+v.estado;
+  if(!url)return `<button class="sbtn" disabled title="${u.phone?'Teléfono no reconocido: revisa la ficha':'Sin teléfono: agrégalo en la ficha'}">💬 Sin teléfono</button>`;
+  const sent=waSent().ids[k];
+  return `<a class="sbtn pri" style="text-decoration:none;display:inline-block;border:1px solid var(--cyan);border-radius:8px" href="${url}" target="_blank" rel="noopener" data-wa="${esc(k)}">💬 ${sent?'Avisar otra vez':'Avisar'}</a>${sent?' <span class="tag act">✓ enviado hoy</span>':''}`;
+}
+function renderWa(){
+  const list=avisos(),card=$('cardWa');
+  card.hidden=!list.length;if(!list.length)return;
+  $('waCount').textContent=list.length+' por avisar';
+  let h='<thead><tr><th class="l1">Nombre completo</th><th>Teléfono</th><th>Renovación</th><th></th></tr></thead><tbody>';
+  list.forEach(({u,v})=>{h+=`<tr><td class="l1">${esc(u.name)}</td><td>${esc(u.phone||'—')}</td><td>${fmt(v.renueva)} <span class="tag ${tagCls(v)}">${esc(tagTxt(v))}</span></td><td>${waBtn(u,v)}</td></tr>`});
+  $('tWa').innerHTML=h+'</tbody>';
+}
+function fillWa(){
+  $('waPre').value=db.cfg.waPre||WA_PRE;$('waVenc').value=db.cfg.waVenc||WA_VENC;
+  const ej=db.users.find(u=>u.phone)||db.users[0];
+  $('waPrev').textContent=ej?waText(ej,vigencia(ej)):'';
+}
+['waPre','waVenc'].forEach(id=>$(id).addEventListener('change',()=>{
+  db.cfg[id]=$(id).value.trim()||(id==='waPre'?WA_PRE:WA_VENC);save();fillWa();renderIng();
+}));
+$('waReset').onclick=()=>{delete db.cfg.waPre;delete db.cfg.waVenc;save();fillWa();renderIng()};
+document.addEventListener('click',e=>{
+  const a=e.target.closest('a[data-wa]');if(!a)return;
+  waMark(a.dataset.wa);setTimeout(()=>{renderWa();renderIng()},300);
+});
 /* ---------- ingresos por mes ---------- */
 let ingY=null;const ingOpen=new Set();
 function pagosAll(){const a=[];db.users.forEach(u=>u.pagos.forEach(p=>a.push({f:p.fecha,n:u.name,m:p.monto,t:p.nota||''})));return a}
@@ -1129,12 +1194,12 @@ function renderIng(){
   list.forEach(({u,v})=>{
     h+=`<tr><td class="l1">${esc(u.name)}</td><td>${esc(u.rut||'—')}</td><td>${fmt(u.periods[0].from)}</td>`
       +`<td>${fmt(v.renueva)} <span class="tag ${tagCls(v)}">${esc(tagTxt(v))}</span>${usoHtml(u)}</td>`
-      +`<td><button class="sbtn pri" data-g="renew" data-u="${u.id}">↻ Renovar</button><button class="sbtn dng" data-g="del" data-u="${u.id}">🗑 Eliminar cliente</button></td></tr>`;
+      +`<td>${waBtn(u,v)} <button class="sbtn pri" data-g="renew" data-u="${u.id}">↻ Renovar</button><button class="sbtn dng" data-g="del" data-u="${u.id}">🗑 Eliminar cliente</button></td></tr>`;
   });
   h+='</tbody>';
   if(!list.length)h+=`<tfoot><tr><td colspan="5" class="empty">${db.users.length?'Sin resultados.':'Aún no hay clientes. Inscríbelos en la pestaña “Inscripción”.'}</td></tr></tfoot>`;
   $('tIng').innerHTML=h;
-  renderMes();
+  renderWa();renderMes();
 }
 $('buscarG').addEventListener('input',e=>{qg=e.target.value;renderIng()});
 $('tIng').addEventListener('click',e=>{
@@ -1567,6 +1632,83 @@ function adopt(remote){
   if(editId&&!db.users.find(x=>x.id===editId))resetForm();
   renderAll();toast('Datos actualizados desde la nube ☁');
 }
+/* ---------- combinar cambios de dos equipos (fusión de 3 vías) ---------- */
+// base = última versión sincronizada de este equipo (o null si no existe). Une los cambios de ambos lados:
+// marcas de asistencia (cada día), pagos, clientes nuevos y datos de la ficha. Lo borrado en un lado se borra.
+const JEQ=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+function m3Pick(b,l,r,hasB,pref){
+  if(JEQ(l,r))return l;
+  if(!hasB)return pref==='r'?r:l;
+  if(JEQ(l,b))return r;
+  return l;                         // cambió en este equipo (o en ambos): gana este equipo
+}
+function m3Set(b,l,r,hasB){
+  const B=new Set(b),L=new Set(l),R=new Set(r),out=[];
+  new Set([...L,...R]).forEach(x=>{
+    const iL=L.has(x),iR=R.has(x);
+    if(iL&&iR)out.push(x);
+    else if(!B.has(x)||!hasB)out.push(x);   // agregado en un lado (sin base no se pueden detectar borrados)
+  });
+  return out.sort((a,c)=>a<c?-1:a>c?1:0);
+}
+function m3Arr(b,l,r,key,hasB,pref){
+  const mp=a=>{const o=new Map();(a||[]).forEach(x=>o.set(key(x),x));return o},B=mp(b),L=mp(l),R=mp(r),out=[];
+  new Set([...L.keys(),...R.keys()]).forEach(k=>{
+    const x=L.get(k),y=R.get(k),z=B.get(k);
+    if(x&&y)out.push(JEQ(x,y)?x:(!hasB?(pref==='r'?y:x):(JEQ(x,z)?y:x)));
+    else if(x){if(!(hasB&&z&&JEQ(x,z)))out.push(x)}   // quitado en la nube sin cambios aquí -> se quita
+    else if(y){if(!(hasB&&z&&JEQ(y,z)))out.push(y)}   // quitado aquí sin cambios en la nube -> se quita
+  });
+  return out;
+}
+function mergeDb(base,loc,rem,pref){
+  const hasB=!!base;base=base||{users:[],att:{},cfg:{}};
+  const U=a=>{const o=new Map();(a||[]).forEach(u=>o.set(u.id,u));return o},B=U(base.users),L=U(loc.users),R=U(rem.users),users=[];
+  const fromK=x=>x.from,pagoK=x=>x.id;
+  const one=(x,y,z)=>{
+    const out={};
+    new Set([...Object.keys(x||{}),...Object.keys(y||{})]).forEach(f=>{
+      if(['periods','plans','membs','pagos'].includes(f))return;
+      const v=m3Pick(z&&z[f],x&&x[f],y&&y[f],hasB&&!!z,pref);if(v!==undefined)out[f]=v;
+    });
+    const arr=(f,key)=>{out[f]=m3Arr(z&&z[f],x&&x[f],y&&y[f],key,hasB&&!!z,pref)};
+    arr('periods',fromK);arr('plans',fromK);arr('membs',fromK);arr('pagos',pagoK);
+    ['periods','plans','membs'].forEach(f=>out[f].sort((a,c)=>a.from<c.from?-1:a.from>c.from?1:0));
+    out.pagos.sort((a,c)=>a.fecha<c.fecha?-1:a.fecha>c.fecha?1:(a.id<c.id?-1:1));
+    // un solo período abierto: se conserva el último por fecha de inicio
+    return out;
+  };
+  new Set([...L.keys(),...R.keys()]).forEach(id=>{
+    const x=L.get(id),y=R.get(id),z=B.get(id);
+    if(x&&y)users.push(one(x,y,z));
+    else if(x){if(!(hasB&&z&&JEQ(x,z)))users.push(x)}
+    else if(y){if(!(hasB&&z&&JEQ(y,z)))users.push(y)}
+  });
+  const keep=new Set(users.map(u=>u.id)),att={};
+  new Set([...Object.keys(base.att||{}),...Object.keys(loc.att||{}),...Object.keys(rem.att||{})]).forEach(mo=>{
+    const b=(base.att||{})[mo]||{},l=(loc.att||{})[mo]||{},r=(rem.att||{})[mo]||{};
+    keep.forEach(id=>{
+      const d=m3Set(b[id]||[],l[id]||[],r[id]||[],hasB);
+      if(d.length){att[mo]=att[mo]||{};att[mo][id]=d}
+    });
+  });
+  const cfg={};
+  new Set([...Object.keys(base.cfg||{}),...Object.keys(loc.cfg||{}),...Object.keys(rem.cfg||{})]).forEach(k=>{
+    const v=m3Pick((base.cfg||{})[k],(loc.cfg||{})[k],(rem.cfg||{})[k],hasB,pref);if(v!==undefined)cfg[k]=v;
+  });
+  return {users,att,cfg};
+}
+// copia de la última versión sincronizada con cada servicio (sin el logo)
+const BK='bluefit_base_v1';
+let BASE=null;
+function baseAll(){if(!BASE){try{BASE=JSON.parse(localStorage.getItem(BK))||{}}catch(e){BASE={}}}return BASE}
+function getBase(k){const b=baseAll()[k];return b&&b.data?b.data:null}
+function setBase(k){
+  const b=baseAll();
+  if(b[k]&&b[k].stamp===db.meta.updatedAt)return;
+  b[k]={stamp:db.meta.updatedAt,data:JSON.parse(JSON.stringify(payload().data))};
+  try{localStorage.setItem(BK,JSON.stringify(b))}catch(e){}
+}
 async function syncOne(k,mode){
   const c=SC[k],P=PROV[k];
   if(!c.enabled&&mode!=='connect')return;
@@ -1588,7 +1730,21 @@ async function syncOne(k,mode){
     else if(remote.stamp===c.lastStamp){if(dirty){await P.push(c,payload(),remote.ctx);c.lastStamp=mine}}
     else if(!hasData()){adopt(remote);c.lastStamp=remote.stamp}
     else if(c.lastStamp&&!dirty){adopt(remote);c.lastStamp=remote.stamp}
-    else res='conf';
+    else{
+      // los dos lados cambiaron: se combinan en vez de pedir que elijas uno
+      try{localStorage.setItem(KEY+'_prev',JSON.stringify(db))}catch(e){}
+      const rd=remote.data;
+      if(!rd||!Array.isArray(rd.users)||typeof rd.att!=='object'||rd.att===null)throw new Error('Los datos de la nube no son válidos.');
+      const mine0=JSON.parse(JSON.stringify(payload().data)),logo=db.cfg.logo;
+      const merged=mergeDb(getBase(k),mine0,rd,remote.stamp>mine?'r':'l');
+      const stamp=nextStamp(remote.stamp>mine?remote.stamp:mine);
+      db=migrate({users:merged.users,att:merged.att,cfg:Object.assign({},merged.cfg,{logo}),meta:{updatedAt:stamp}});
+      persist();
+      if(editId&&!db.users.find(x=>x.id===editId))resetForm();
+      await P.push(c,payload(),remote.ctx);c.lastStamp=stamp;
+      renderAll();toast('Se combinaron los cambios de ambos equipos ✓');
+    }
+    if(res==='ok'&&c.lastStamp===db.meta.updatedAt)setBase(k);
     c.lastAt=new Date().toISOString();saveSC();
     ST[k]={s:res,msg:''};
   }catch(e){ST[k]={s:'err',msg:errMsg(e)}}
